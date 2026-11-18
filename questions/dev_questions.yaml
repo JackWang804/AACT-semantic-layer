@@ -1,0 +1,75 @@
+- id: q01
+  question: "How many studies started in 2024?"
+  category: ambiguous
+  gold_sql: |
+    SELECT COUNT(*) AS studies_started_2024_actual
+    FROM ctgov.studies
+    WHERE start_date >= DATE '2024-01-01'
+      AND start_date <  DATE '2025-01-01'
+      AND start_date_type = 'ACTUAL';
+  notes: >
+    "Started" means start_date in 2024 with start_date_type = 'ACTUAL'.
+    ESTIMATED start dates (7,406 studies in 2024) are excluded: they may
+    not have started, or the sponsor never updated them. "Studies" covers
+    all study types; the 2024 starts are interventional (25,482) and
+    observational (7,894), and both types were verified to use
+    ACTUAL/ESTIMATED with no missing values. Expected result on the
+    2026-11-03 snapshot: 33,376.
+
+- id: q02
+  question: "How many trials started in 2025?"
+  category: ambiguous
+  gold_sql: |
+    SELECT COUNT(*) AS trials_started_2025_actual
+    FROM ctgov.studies
+    WHERE start_date >= DATE '2025-01-01'
+      AND start_date <  DATE '2026-01-01'
+      AND start_date_type = 'ACTUAL'
+      AND study_type = 'INTERVENTIONAL';
+  notes: >
+    "Trials" means interventional studies (study_type = 'INTERVENTIONAL'),
+    following ClinicalTrials.gov terminology; observational studies,
+    expanded access records, and studies with no study_type are excluded.
+    "Started" follows q01: start_date in 2025 with start_date_type = 'ACTUAL'.
+    Expected result on the 2026-11-03 snapshot: 24,226.
+
+- id: q03
+  question: "How many studies have been terminated?"
+  category: single_table
+  gold_sql: |
+    SELECT COUNT(*) AS studies_terminated
+    FROM ctgov.studies
+    WHERE overall_status = 'TERMINATED';
+  notes: >
+    Control question with no intended trap. "Terminated" maps directly to
+    overall_status = 'TERMINATED' (stopped early after enrollment began).
+    "Studies" covers all study types, so no study_type filter is needed.
+    Expected result on the 2026-11-03 snapshot: 34641.
+
+- id: q04
+  question: "How many Phase 3 trials are there?"
+  category: ambiguous
+  gold_sql: |
+    SELECT COUNT(*) AS phase3_trials
+    FROM ctgov.studies
+    WHERE phase IN ('PHASE3', 'PHASE2/PHASE3');
+  notes: >
+    Trials spanning two phases are assigned the higher phase, following
+    Cummings et al., "Alzheimer's disease drug development pipeline: 2025",
+    so PHASE2/PHASE3 counts as Phase 3. No study_type filter is needed:
+    only interventional studies have phase values (verified). Likely wrong
+    answer: 42,498 (PHASE3 only). Expected result on the 2026-11-03
+    snapshot: 50142.
+
+- id: q05
+  question: "How many Phase 2 trials are there?"
+  category: ambiguous
+  gold_sql: |
+    SELECT COUNT(*) AS phase2_trials
+    FROM ctgov.studies
+    WHERE phase IN ('PHASE2', 'PHASE1/PHASE2');
+  notes: >
+    Same rule as q04: PHASE1/PHASE2 counts as Phase 2, while PHASE2/PHASE3
+    counts as Phase 3 and is excluded here. Likely wrong answers: 66,006
+    (PHASE2 only) and 90,828 (counting PHASE2/PHASE3 as well). Expected
+    result on the 2026-11-03 snapshot: 83184.
