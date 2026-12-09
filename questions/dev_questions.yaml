@@ -73,3 +73,245 @@
     counts as Phase 3 and is excluded here. Likely wrong answers: 66,006
     (PHASE2 only) and 90,828 (counting PHASE2/PHASE3 as well). Expected
     result on the 2026-11-03 snapshot: 83184.
+
+- id: q06
+  question: "How many Alzheimer's disease studies are there?"
+  category: ambiguous
+  gold_sql: |
+    SELECT COUNT(DISTINCT nct_id) AS alzheimer_studies
+    FROM (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ) AS ad;
+  notes: >
+    An Alzheimer's disease study is one whose MeSH-mapped conditions
+    include "Alzheimer Disease" (browse_conditions.downcase_mesh_term =
+    'alzheimer disease') OR whose free-text condition names contain
+    "alzheimer" (conditions.downcase_name LIKE '%alzheimer%'). Recall is
+    preferred: a missed study is invisible to an analyst, while a wrongly
+    included one can be spotted and removed. "Alzheimer Disease" appears
+    only with mesh_type = 'mesh-list', so no mesh_type filter is needed.
+    "Studies" covers all study types. Known limits: the MeSH mapping
+    includes some amyloidosis-only studies (34 by a rough filter: MeSH-only
+    studies whose conditions mention amyloid but not dementia or
+    cognition), and free text also matches negations (one study is added
+    only by its condition "Suspected Non-Alzheimer Disease Pathophysiology
+    (SNAP)"). MeSH variant terms such as "Alzheimer Disease 5" are
+    excluded: 10 of the 15 studies tagged only with variant terms are
+    COVID-19 vaccine trials whose "Ad5" vector was mapped to "Alzheimer
+    Disease 5". Sample checks: of the first 12 (by nct_id) of those 34
+    amyloid studies, 11 are not Alzheimer's studies (systemic or cardiac
+    amyloidosis, cerebral amyloid angiopathy); the exception is an
+    atabecestat trial in amyloid-positive people at risk of Alzheimer's
+    (NCT02569398). Of 20 studies added only by free text (sampled by
+    md5(nct_id)), all 20 name Alzheimer's as a condition; 17 target it
+    directly and 3 enroll broader dementia or healthy older-adult
+    populations (NCT02817906, NCT05860127, NCT06995638). Expected result
+    on the 2026-11-03 snapshot: 4,114 (3,394 matched by both sources, 487
+    by MeSH only, 233 by free text only). Likely wrong answers: 3,881
+    (MeSH only), 3,627 (free text only), 3,896 (LIKE '%alzheimer%' on
+    MeSH terms).
+
+- id: q07
+  question: "How many Alzheimer's disease studies have at least one site in the United States?"
+  category: multi_table
+  gold_sql: |
+    SELECT COUNT(DISTINCT f.nct_id) AS alzheimer_studies_with_us_site
+    FROM ctgov.facilities AS f
+    WHERE f.country = 'United States'
+      AND f.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      );
+  notes: >
+    Alzheimer's disease study as defined in q06 (MeSH "Alzheimer Disease"
+    OR free-text condition containing "alzheimer"). A site is a row in
+    facilities; United States means facilities.country = 'United States'.
+    US territories are recorded as separate countries and are not
+    included (two Alzheimer's studies have only Puerto Rico sites and one
+    has only American Samoa sites). The country value has no spelling
+    variants, and one Alzheimer's study (NCT00630851) has a single
+    facility row with no country, city, or state, which is not counted.
+    Facility status is not used. The unit of counting is the study:
+    Alzheimer's studies list up to 219 US sites each, so facility rows
+    must be deduplicated by nct_id. 313 Alzheimer's studies list no
+    facility at all. Expected result on the 2026-11-03 snapshot: 1,989.
+    Likely wrong answers: 18,693 (COUNT(*) over US facility rows), 1,992
+    (adding the three territory-only studies), 1,902 (MeSH-only
+    Alzheimer's definition), 1,763 (free-text-only Alzheimer's
+    definition).
+
+- id: q08
+  question: "For Alzheimer's disease trials in Phase 2 or Phase 3 that started from 2018 through 2025, list the phase (as the number 2 or 3), the number of those trials whose lead sponsor is industry, and the number whose lead sponsor is any other class."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             CASE WHEN s.phase IN ('PHASE2', 'PHASE1/PHASE2') THEN 2
+                  WHEN s.phase IN ('PHASE3', 'PHASE2/PHASE3') THEN 3
+             END AS phase
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE1/PHASE2', 'PHASE2', 'PHASE2/PHASE3', 'PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    )
+    SELECT t.phase,
+           COUNT(*) FILTER (WHERE sp.agency_class = 'INDUSTRY') AS industry_lead_trials,
+           COUNT(*) FILTER (WHERE sp.agency_class IS DISTINCT FROM 'INDUSTRY') AS other_lead_trials
+    FROM trials AS t
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = t.nct_id AND sp.lead_or_collaborator = 'lead'
+    GROUP BY t.phase
+    ORDER BY t.phase;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Mixed phases count as
+    the higher phase: PHASE2 and PHASE1/PHASE2 are Phase 2; PHASE3 and
+    PHASE2/PHASE3 are Phase 3. Started means start_date_type = 'ACTUAL'
+    with start_date from 2018-01-01 through 2025-12-31. Lead sponsor means
+    the sponsors row with lead_or_collaborator = 'lead'; industry means
+    agency_class = 'INDUSTRY' as recorded, and "any other class" is every
+    other lead class (here OTHER 146, OTHER_GOV 1, FED 1; no lead in this
+    set has a null class). Every study has exactly one lead sponsor, so each
+    trial is counted once. Expected output columns, as the question states:
+    the phase as an integer, the industry-led count and the other-led
+    count, one row per phase. Expected result on the 2026-11-03 snapshot:
+    (2, 131, 121) and (3, 83, 27), 362 trials in all. Likely wrong answers:
+    (2, 109, 97) and (3, 70, 18) without the mixed phases; (2, 122, 106)
+    and (3, 70, 18) with mixed phases counted as the lower phase;
+    (2, 144, 130) and (3, 83, 27) with PHASE2/PHASE3 counted under both
+    phases; (2, 140, 137) and (3, 85, 30) with estimated starts included;
+    (2, 149, 103) and (3, 90, 20) with industry in any sponsor role;
+    (2, 164, 292) and (3, 100, 68) counting sponsor rows after joining all
+    sponsors; (2, 121, 120) and (3, 69, 26) with the MeSH-only definition;
+    (2, 129, 103) and (3, 79, 23) with the free-text-only definition; the
+    phase returned as text such as 'PHASE2', which does not match 2.
+
+- id: q09
+  question: "List the NCT IDs of Phase 3 Alzheimer's disease trials that are currently recruiting, have an industry lead sponsor, and have at least one site in the United States."
+  category: ambiguous
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+      AND s.overall_status = 'RECRUITING'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Decided definition: "currently recruiting" means the
+    study-level status studies.overall_status = 'RECRUITING' as recorded;
+    NOT_YET_RECRUITING, ENROLLING_BY_INVITATION and ACTIVE_NOT_RECRUITING
+    are excluded. The other rules are already decided: Alzheimer's disease
+    study as defined in q06; trial means study_type = 'INTERVENTIONAL';
+    Phase 3 means PHASE3 or PHASE2/PHASE3; industry lead sponsor means the
+    lead_or_collaborator = 'lead' row has agency_class = 'INDUSTRY'; a US
+    site is a facilities row with country = 'United States' (territories
+    excluded, which changes nothing here). The answer is a list of distinct
+    nct_ids, one row each. Expected result on the 2026-11-03 snapshot: 19
+    nct_ids (17 PHASE3, 2 PHASE2/PHASE3): NCT05511363, NCT05641688,
+    NCT05980949, NCT06126224, NCT06159673, NCT06254469, NCT06563895,
+    NCT06585787, NCT06937229, NCT06947941, NCT06976203, NCT06976216,
+    NCT07011732, NCT07011745, NCT07142954, NCT07177352, NCT07284472,
+    NCT07602582, NCT07717411. Requiring a US facility row with
+    facilities.status = 'RECRUITING', instead of or as well as the overall
+    status, returns the same 19. All 19 were last verified on or after
+    2025-07-31, so stale RECRUITING records do not affect this list. Known
+    limit of the q06 definition:
+    NCT06563895 is a transthyretin amyloidosis trial whose MeSH list
+    includes "Alzheimer Disease", and it is included. Likely wrong answers:
+    17 (PHASE3 only), 21 (industry in any sponsor role), 20 (adding
+    NOT_YET_RECRUITING), 21 (also adding ENROLLING_BY_INVITATION), 33 (also
+    adding ACTIVE_NOT_RECRUITING), 29 (no US-site condition), 832 rows (one
+    per US site, without DISTINCT), 32 (Phase 2 included), 14 (MeSH-only
+    definition), 18 (free-text-only definition).
+
+- id: q10
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each intervention type (as recorded, for example DRUG or BEHAVIORAL), the number of those trials that include at least one intervention of that type, and how many of those trials have an industry lead sponsor."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id, sp.agency_class AS lead_class
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    ),
+    trial_types AS (
+      SELECT DISTINCT t.nct_id, t.lead_class, i.intervention_type
+      FROM trials AS t
+      JOIN ctgov.interventions AS i ON i.nct_id = t.nct_id
+    )
+    SELECT intervention_type,
+           COUNT(*) AS trials,
+           COUNT(*) FILTER (WHERE lead_class = 'INDUSTRY') AS industry_lead_trials
+    FROM trial_types
+    GROUP BY intervention_type
+    ORDER BY trials DESC, intervention_type;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. The intervention type is interventions.intervention_type as
+    recorded, with no regrouping (BIOLOGICAL is not merged into DRUG). A
+    trial is counted once per type it has, however many interventions of
+    that type it lists (a placebo arm is often a second DRUG row). Industry
+    lead sponsor means the lead_or_collaborator = 'lead' row has
+    agency_class = 'INDUSTRY'. The base set is 1,395 trials, all with at
+    least one intervention row; 186 of them have two to four types, so the
+    trials column sums to 1,596. Expected output columns, as the question
+    states: the type, the number of trials and the number with an industry
+    lead, one row per type. Expected result on the 2026-11-03 snapshot:
+    DRUG 493, 299; BEHAVIORAL 361, 19; OTHER 300, 45; DEVICE 257, 42;
+    DIAGNOSTIC_TEST 45, 6; DIETARY_SUPPLEMENT 45, 3; BIOLOGICAL 42, 27;
+    PROCEDURE 36, 5; RADIATION 9, 1; COMBINATION_PRODUCT 6, 2; GENETIC 2, 0.
+    Likely wrong answers (DRUG and BEHAVIORAL rows shown): counting
+    intervention rows (DRUG 884, 575; BEHAVIORAL 547, 24); industry in any
+    sponsor role (DRUG 493, 328; BEHAVIORAL 361, 27); estimated starts
+    included (DRUG 539, 319; BEHAVIORAL 384, 21); all study types, not
+    only trials (DRUG 525, 302; BEHAVIORAL 378, 19; DIAGNOSTIC_TEST 125,
+    10); counting rows after joining all sponsors and interventions (DRUG
+    1,451, 693; BEHAVIORAL 1,265, 37); MeSH-only definition (DRUG 460, 272;
+    BEHAVIORAL 347, 19); free-text-only definition (DRUG 459, 287;
+    BEHAVIORAL 271, 17); relabeled types such as 'Drug', which do not
+    match because case matters.
