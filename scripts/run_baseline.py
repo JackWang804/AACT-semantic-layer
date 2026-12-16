@@ -26,17 +26,19 @@ CONDITIONS = {
 
 
 def main() -> None:
-    questions = load_questions(str(ROOT / "questions" / "dev_questions.yaml"))
     parser = argparse.ArgumentParser()
     parser.add_argument("--condition", choices=sorted(CONDITIONS), default="A")
+    parser.add_argument("--split", choices=["dev", "test"], default="dev")
     args = parser.parse_args()
+    questions = load_questions(str(ROOT / "questions" / f"{args.split}_questions.yaml"))
     condition_name, context_fn, file_prefix = CONDITIONS[args.condition]
     # The context does not change between questions or runs.
     context = context_fn()
     runs_dir = ROOT / "runs"
     runs_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    out_path = runs_dir / f"{file_prefix}_{stamp}.jsonl"
+    split_tag = "" if args.split == "dev" else f"_{args.split}"
+    out_path = runs_dir / f"{file_prefix}{split_tag}_{stamp}.jsonl"
 
     question_rows: list[dict] = []
     total_input_tokens = 0
@@ -64,6 +66,7 @@ def main() -> None:
                     "question_id": question["id"],
                     "category": question["category"],
                     "condition": condition_name,
+                    "split": args.split,
                     "run_index": run_index,
                     "generated_sql": generated.sql,
                     "pred_rows": _json_rows(predicted.rows),
