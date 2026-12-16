@@ -259,3 +259,1771 @@
     collaborators and facilities without DISTINCT), 67 rows (joining
     collaborators recorded as industry without DISTINCT, one row per such
     collaborator).
+
+- id: t08
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each country (as recorded) where at least 40 of those trials have a site, the number of those trials with a site in that country, and how many of them have an industry lead sponsor."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id, sp.agency_class AS lead_class
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    ),
+    trial_countries AS (
+      SELECT DISTINCT t.nct_id, t.lead_class, f.country
+      FROM trials AS t
+      JOIN ctgov.facilities AS f ON f.nct_id = t.nct_id
+    )
+    SELECT country,
+           COUNT(*) AS trials,
+           COUNT(*) FILTER (WHERE lead_class = 'INDUSTRY') AS industry_lead_trials
+    FROM trial_countries
+    GROUP BY country
+    HAVING COUNT(*) >= 40
+    ORDER BY trials DESC, country;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. A trial has a site in a country when it has at least one
+    facilities row with that country; country is taken as recorded (the
+    values have no spelling variants, and Puerto Rico stays separate from
+    the United States, as in q07). A trial with sites in several countries
+    counts once in each of them, however many sites it has there. The
+    threshold applies to trials, not site rows. Industry lead sponsor means
+    the lead_or_collaborator = 'lead' row has agency_class = 'INDUSTRY'.
+    The base set is 1,395 trials; 5 list no site. The cut-off is stable:
+    no country has exactly 40 trials, and the next country below Taiwan
+    (49) is Turkey (Türkiye) with 37. Expected output columns, as the
+    question states: the country, the number of trials and the number with
+    an industry lead, one row per country. Expected result on the
+    2026-11-03 snapshot (14 rows): United States 785, 259; China 116, 43;
+    France 114, 44; Canada 111, 74; Spain 107, 70; United Kingdom 90, 65;
+    Italy 85, 42; Australia 78, 68; Germany 67, 44; South Korea 64, 53;
+    Netherlands 60, 46; Poland 52, 46; Japan 50, 48; Taiwan 49, 20. Likely
+    wrong answers: counting site rows (39 rows, starting United States
+    6,582, 5,672; Japan 767, 758); industry in any sponsor role (United
+    States 785, 300; China 116, 47; ...); estimated starts included (United
+    States 805, 265; China 137, 48; ...); all study types (16 rows, adding
+    Turkey (Türkiye) 44, 12 and Sweden 40, 27; United States 939, 290);
+    MeSH-only definition (United States 747, 242; ...); free-text-only
+    definition (United States 690, 250; ...).
+
+- id: t09
+  question: "List the NCT IDs of Phase 2 or Phase 3 Alzheimer's disease trials that started from 2018 through 2025, whose lead sponsor is not industry and that have at least one collaborator recorded as industry."
+  category: multi_table
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS lead
+      ON lead.nct_id = s.nct_id AND lead.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE1/PHASE2', 'PHASE2', 'PHASE2/PHASE3', 'PHASE3')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND lead.agency_class IS DISTINCT FROM 'INDUSTRY'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.sponsors AS c
+        WHERE c.nct_id = s.nct_id
+          AND c.lead_or_collaborator = 'collaborator'
+          AND c.agency_class = 'INDUSTRY'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Mixed phases count as
+    the higher phase, so Phase 2 or Phase 3 means PHASE1/PHASE2, PHASE2,
+    PHASE2/PHASE3 or PHASE3. Started means start_date_type = 'ACTUAL' with
+    start_date from 2018-01-01 through 2025-12-31. A lead sponsor that is
+    not industry is a lead_or_collaborator = 'lead' row whose agency_class
+    is anything other than 'INDUSTRY' as recorded (here OTHER 24, FED 1).
+    A collaborator recorded as industry is a lead_or_collaborator =
+    'collaborator' row with agency_class = 'INDUSTRY'; contract research
+    organizations and affiliates count as recorded. Because the lead is not
+    industry, "industry in any role" gives the same list. The answer is a
+    list of distinct nct_ids, one row each. Expected result on the
+    2026-11-03 snapshot: 25 nct_ids (PHASE2 16, PHASE2/PHASE3 5, PHASE3 2,
+    PHASE1/PHASE2 2), from NCT03489044 to NCT06718686. Known limit of the
+    q06 definition: NCT04270175 is an AL amyloidosis trial whose MeSH list
+    includes "Alzheimer Disease", and it is included. Likely wrong answers:
+    18 (no mixed phases), 23 (mixed phases counted as the lower phase,
+    which drops PHASE1/PHASE2), 27 (estimated starts included), 46 (any
+    lead class), 91 (a collaborator of any class), 24 (lead class OTHER
+    only), 24 (MeSH-only definition), 24 (free-text-only definition), 26
+    rows (joining collaborators without DISTINCT; NCT06639282 has two), 61
+    (any phase).
+
+- id: t10
+  question: "For Phase 2 trials that started in 2023, list each intervention type (as recorded, for example DRUG or BIOLOGICAL), the number of those trials that include at least one intervention of that type, and how many of those trials have at least one site in the United States."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2023-01-01'
+        AND s.start_date < DATE '2024-01-01'
+    ),
+    trial_types AS (
+      SELECT DISTINCT t.nct_id, t.has_us_site, i.intervention_type
+      FROM trials AS t
+      JOIN ctgov.interventions AS i ON i.nct_id = t.nct_id
+    )
+    SELECT intervention_type,
+           COUNT(*) AS trials,
+           COUNT(*) FILTER (WHERE has_us_site) AS with_us_site
+    FROM trial_types
+    GROUP BY intervention_type
+    ORDER BY trials DESC, intervention_type;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or PHASE1/PHASE2;
+    PHASE2/PHASE3 counts as Phase 3 and is excluded (same rule as q05).
+    Started in 2023 means start_date_type = 'ACTUAL' with start_date in
+    2023; 606 Phase 2 trials still carry an ESTIMATED start date in 2023
+    and are excluded. The intervention type is taken as recorded. A trial
+    is counted once per type it has, however many interventions of that
+    type it lists, and once in the US column, however many US sites it
+    has. A US site is a facilities row with country = 'United States';
+    territories are excluded (this matters here: one DRUG trial has a
+    Puerto Rico site and no site in the United States). The base set is
+    3,328 trials, all with at least one intervention row; 18 list no site.
+    Expected output columns, as the question states: the type, the number
+    of trials and the number with a US site, one row per type. Expected
+    result on the 2026-11-03 snapshot: DRUG 2742, 1203; BIOLOGICAL 408,
+    211; OTHER 280, 163; PROCEDURE 221, 142; RADIATION 146, 58; DEVICE 79,
+    45; DIETARY_SUPPLEMENT 65, 19; BEHAVIORAL 59, 42; COMBINATION_PRODUCT
+    59, 24; DIAGNOSTIC_TEST 36, 22; GENETIC 32, 15. Likely wrong answers
+    (DRUG and BIOLOGICAL rows shown): PHASE2 only (DRUG 2139, 922;
+    BIOLOGICAL 245, 135); PHASE2/PHASE3 included, for example via LIKE
+    '%PHASE2%' (DRUG 2983, 1283; BIOLOGICAL 432, 223); estimated starts
+    included (DRUG 3248, 1258; BIOLOGICAL 469, 223); counting intervention
+    rows (DRUG 5670, 2633; BIOLOGICAL 694, 384); counting rows after a left
+    join to US facility rows (DRUG 40063, 37026; BIOLOGICAL 9051, 8741); US
+    territories included (DRUG 2742, 1204; other rows unchanged).
+
+- id: t11
+  question: "For each year from 2018 through 2025, list the year (as a number), the number of Alzheimer's disease trials with an industry lead sponsor that started that year, how many of them have been terminated, and how many of them are currently recruiting."
+  category: aggregation
+  gold_sql: |
+    SELECT EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+           COUNT(*) AS industry_lead_trials,
+           COUNT(*) FILTER (WHERE s.overall_status = 'TERMINATED') AS terminated,
+           COUNT(*) FILTER (WHERE s.overall_status = 'RECRUITING') AS recruiting
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+    GROUP BY 1
+    ORDER BY 1;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL', grouped by the year of start_date.
+    Industry lead sponsor means the lead_or_collaborator = 'lead' row has
+    agency_class = 'INDUSTRY'. Terminated means overall_status =
+    'TERMINATED' (q03); WITHDRAWN and SUSPENDED are not terminated.
+    Currently recruiting means overall_status = 'RECRUITING' (q09). Both
+    statuses are as of the snapshot, not the start year. Each trial is
+    counted once. A year with no recruiting trial still shows 0 (2019).
+    Known limit of the started rule: 7 WITHDRAWN trials carry an ACTUAL
+    start date (2020: 3, 2021: 1, 2023: 1, 2024: 2) and are counted.
+    Expected output columns, as the question states: the year as an
+    integer, the number of trials, the number terminated and the number
+    recruiting, one row per year. Expected result on the 2026-11-03
+    snapshot: (2018, 50, 9, 1), (2019, 36, 3, 0), (2020, 46, 6, 1), (2021,
+    52, 10, 1), (2022, 59, 11, 5), (2023, 45, 4, 9), (2024, 54, 7, 9),
+    (2025, 56, 1, 35). Likely wrong answers: industry in any sponsor role
+    ((2018, 54, 9, 2) ... (2025, 62, 1, 40)); estimated starts included
+    ((2018, 51, 9, 1) ... (2025, 68, 1, 35)); WITHDRAWN and SUSPENDED
+    counted as terminated ((2019, 36, 4, 0), (2020, 46, 10, 1), ...);
+    ENROLLING_BY_INVITATION and NOT_YET_RECRUITING counted as recruiting
+    ((2024, 54, 7, 11), (2025, 56, 1, 39)); all study types ((2018, 54, 9,
+    2) ... (2025, 62, 1, 40)); MeSH-only definition ((2018, 47, 9, 1) ...
+    (2025, 46, 1, 30)); free-text-only definition ((2018, 49, 8, 1) ...
+    (2025, 54, 1, 33)); grouping by status so that the 2019 recruiting
+    count is missing instead of 0.
+
+- id: t12
+  question: "List the NCT IDs of Phase 3 Alzheimer's disease trials that started from 2018 through 2025 and have sites in at least 10 different countries."
+  category: multi_table
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.facilities AS f ON f.nct_id = s.nct_id
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+    GROUP BY s.nct_id
+    HAVING COUNT(DISTINCT f.country) >= 10
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3
+    or PHASE2/PHASE3. Started means start_date_type = 'ACTUAL' with
+    start_date from 2018-01-01 through 2025-12-31. The number of countries
+    is the number of distinct facilities.country values for the trial, as
+    recorded; no facility row in this set has a null country. Puerto Rico
+    counts as its own country, as in q07 and t08: NCT06653153 has exactly
+    10 countries only because one of them is Puerto Rico. "At least 10"
+    includes 10. The answer is a list of distinct nct_ids, one row each.
+    Expected result on the 2026-11-03 snapshot: 35 nct_ids (31 PHASE3, 4
+    PHASE2/PHASE3), from NCT03443973 to NCT07177352; 32 have an industry
+    lead and all 35 have a site in the United States. Including estimated
+    starts changes nothing. Known limit of the q06 definition: NCT03860935
+    and NCT06563895 are transthyretin amyloidosis trials whose MeSH lists
+    include "Alzheimer Disease", and they are included. Likely wrong
+    answers: 32 (more than 10 countries), 34 (Puerto Rico merged into the
+    United States), 69 (at least 10 site rows instead of countries), 31
+    (PHASE3 only), 29 (MeSH-only definition), 33 (free-text-only
+    definition), 49 (Phase 2 included).
+
+- id: t13
+  question: "For each year from 2019 through 2023, list the year (as a number), the number of Phase 2 trials with an industry lead sponsor that started that year, how many of them have at least one site in the United States, and how many of them have been terminated."
+  category: aggregation
+  gold_sql: |
+    SELECT EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+           COUNT(*) AS industry_lead_trials,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM ctgov.facilities AS f
+             WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+           )) AS with_us_site,
+           COUNT(*) FILTER (WHERE s.overall_status = 'TERMINATED') AS terminated
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2019-01-01'
+      AND s.start_date < DATE '2024-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+    GROUP BY 1
+    ORDER BY 1;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or PHASE1/PHASE2;
+    PHASE2/PHASE3 counts as Phase 3 and is excluded (q05). Started means
+    start_date_type = 'ACTUAL', grouped by the year of start_date.
+    Industry lead sponsor means the lead_or_collaborator = 'lead' row has
+    agency_class = 'INDUSTRY'. A US site is a facilities row with country =
+    'United States'; territories are excluded (this matters in 2019, 2022
+    and 2023). Terminated means overall_status = 'TERMINATED' (q03). Both
+    the US and the terminated columns count among all the trials of that
+    year, and each trial is counted once. Expected output columns, as the
+    question states: the year as an integer, the number of trials, the
+    number with a US site and the number terminated, one row per year.
+    Expected result on the 2026-11-03 snapshot: (2019, 1165, 721, 238),
+    (2020, 1213, 733, 249), (2021, 1511, 892, 325), (2022, 1342, 760, 256),
+    (2023, 1276, 663, 171). Likely wrong answers: PHASE2 only ((2019, 867,
+    536, 176) ... (2023, 819, 434, 123)); PHASE2/PHASE3 included ((2019,
+    1218, 754, 251) ... (2023, 1358, 718, 182)); estimated starts included
+    ((2019, 1224, 730, 238) ... (2023, 1404, 686, 171)); industry in any
+    sponsor role ((2019, 1664, 987, 331) ... (2023, 1682, 895, 205));
+    terminated counted only among trials with a US site ((2019, 1165, 721,
+    172) ... (2023, 1276, 663, 122)); US territories included ((2019, 1165,
+    722, 238), (2022, 1342, 762, 256), (2023, 1276, 664, 171)); counting
+    rows after a left join to US facility rows ((2019, 10827, 10383, 2344)
+    ...); WITHDRAWN and SUSPENDED counted as terminated ((2019, 1165, 721,
+    251) ... (2023, 1276, 663, 189)).
+
+- id: t14
+  question: "For each year from 2018 through 2025, list the year (as a number), the number of observational Alzheimer's disease studies that started that year, and how many of them have at least one site in the United States."
+  category: aggregation
+  gold_sql: |
+    SELECT EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+           COUNT(*) AS observational_studies,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM ctgov.facilities AS f
+             WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+           )) AS with_us_site
+    FROM ctgov.studies AS s
+    WHERE s.study_type = 'OBSERVATIONAL'
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+    GROUP BY 1
+    ORDER BY 1;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Observational means study_type = 'OBSERVATIONAL' (t04), patient
+    registries included. Started means start_date_type = 'ACTUAL', grouped
+    by the year of start_date; the rule applies to observational studies
+    too, and 55 observational Alzheimer's studies with an ESTIMATED start
+    in these years are excluded. A US site is a facilities row with country
+    = 'United States'; territories are excluded (this matters in 2022).
+    Each study is counted once in each column. Expected output columns, as
+    the question states: the year as an integer, the number of studies and
+    the number with a US site, one row per year. Expected result on the
+    2026-11-03 snapshot: (2018, 38, 21), (2019, 45, 16), (2020, 38, 14),
+    (2021, 58, 30), (2022, 69, 20), (2023, 58, 20), (2024, 48, 15), (2025,
+    49, 18). Likely wrong answers: estimated starts included ((2019, 48,
+    16), (2021, 65, 30), ..., (2025, 63, 18)); all study types, as in t02
+    ((2018, 192, 104) ... (2025, 235, 102)); patient registries excluded
+    ((2018, 35, 18) ... (2025, 41, 16)); US territories included ((2022,
+    69, 21), other rows unchanged); counting US facility rows ((2019, 45,
+    84), (2023, 58, 149), ...); MeSH-only definition ((2018, 38, 21) ...
+    (2025, 41, 15)); free-text-only definition ((2018, 32, 19) ... (2025,
+    43, 15)).
+
+- id: t15
+  question: "List the NCT IDs of Alzheimer's disease trials that started in 2024 or 2025, are currently recruiting, include at least one intervention of type DEVICE, and have at least one site in the United States."
+  category: multi_table
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.overall_status = 'RECRUITING'
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2024-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.interventions AS i
+        WHERE i.nct_id = s.nct_id AND i.intervention_type = 'DEVICE'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2024-01-01 through
+    2025-12-31. Currently recruiting means overall_status = 'RECRUITING'
+    (q09). An intervention of type DEVICE is an interventions row with
+    intervention_type = 'DEVICE' as recorded (q10); COMBINATION_PRODUCT is
+    a different type. A US site is a facilities row with country = 'United
+    States'. The answer is a list of distinct nct_ids, one row each; 6 of
+    the trials list two or three DEVICE rows and 3 have more than one US
+    site. Expected result on the 2026-11-03 snapshot: 13
+    nct_ids (12 with phase NA, 1 PHASE1/PHASE2), from NCT05573490 to
+    NCT07651787. Including estimated starts, adding COMBINATION_PRODUCT,
+    including US territories, using site-level facilities.status =
+    'RECRUITING' and dropping the study-type filter all return the same
+    13. Likely wrong answers: 17 (also ENROLLING_BY_INVITATION and
+    NOT_YET_RECRUITING), 34 (no US-site condition), 32 rows (joining
+    interventions and facilities without DISTINCT), 11 (MeSH-only
+    definition), 11 (free-text-only definition).
+
+- id: t16
+  question: "List the NCT IDs of Phase 3 trials with an industry lead sponsor that started in 2024, have at least one site in the United States, and have since been terminated."
+  category: multi_table
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2024-01-01'
+      AND s.start_date < DATE '2025-01-01'
+      AND s.overall_status = 'TERMINATED'
+      AND sp.agency_class = 'INDUSTRY'
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or PHASE2/PHASE3.
+    Started in 2024 means start_date_type = 'ACTUAL' with start_date in
+    2024. Industry lead sponsor means the lead_or_collaborator = 'lead' row
+    has agency_class = 'INDUSTRY'. A US site is a facilities row with
+    country = 'United States'. Terminated means the study-level
+    overall_status = 'TERMINATED' (q03); WITHDRAWN and SUSPENDED are not
+    terminated, and site-level facilities.status is not used. The answer
+    is a list of distinct nct_ids, one row each. Expected result on the
+    2026-11-03 snapshot: 28 nct_ids (20 PHASE3, 8 PHASE2/PHASE3), from
+    NCT03693105 to NCT07197034. Including estimated starts or US
+    territories changes nothing here. Likely wrong answers: 20 (PHASE3
+    only), 29 (industry in any sponsor role), 30 (also WITHDRAWN and
+    SUSPENDED), 17 (a US site whose facilities.status is TERMINATED instead
+    of the study status), 40 (no US-site condition), 643 rows (one per US
+    site, without DISTINCT), 60 (Phase 2 included).
+
+- id: t17
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each lead sponsor class (as recorded), the number of those trials with at least one site in the United States, and the number that have sites but none in the United States."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             sp.agency_class AS lead_class,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f WHERE f.nct_id = s.nct_id
+             ) AS has_site,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    )
+    SELECT lead_class AS lead_sponsor_class,
+           COUNT(*) FILTER (WHERE has_us_site) AS with_us_site,
+           COUNT(*) FILTER (WHERE has_site AND NOT has_us_site) AS sites_outside_us_only
+    FROM trials
+    GROUP BY lead_class
+    ORDER BY COUNT(*) FILTER (WHERE has_site) DESC, lead_class;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. The class is the agency_class of the lead_or_collaborator =
+    'lead' row, as recorded. A US site is a facilities row with country =
+    'United States'; territories are not the United States, so a trial
+    whose only US-area site is in Puerto Rico counts in the second column.
+    "Sites but none in the United States" means at least one facilities row
+    and no US row: the 5 trials that list no site are in neither column,
+    and a trial with sites both inside and outside the US is only in the
+    first. Each trial is counted once. The first column for all classes
+    together is 785, as in t08. Expected output columns, as the question
+    states: the class, the number with a US site and the number with sites
+    only outside the US, one row per class. Expected result on the
+    2026-11-03 snapshot: OTHER 516, 446; INDUSTRY 259, 137; OTHER_GOV 0,
+    19; FED 6, 0; NIH 4, 0; NETWORK 0, 3. Likely wrong answers: trials with
+    no site counted as "none in the US" (OTHER 516, 449; INDUSTRY 259,
+    139; others unchanged); any non-US site in the second column, so that
+    trials in both are counted twice (OTHER 516, 458; INDUSTRY 259, 249);
+    US territories counted as US (OTHER 517, 445; INDUSTRY 260, 136);
+    estimated starts included (OTHER 529, 497; INDUSTRY 265, 153;
+    OTHER_GOV 0, 20; FED 7, 0); all study types (OTHER 634, 665; INDUSTRY
+    290, 152; OTHER_GOV 0, 27; NETWORK 2, 7; FED 8, 0; NIH 5, 0); MeSH-only
+    definition (OTHER 496, 414; INDUSTRY 242, 122; ...); free-text-only
+    definition (OTHER 434, 366; INDUSTRY 250, 126; ...); classes with a
+    zero dropped (for example no OTHER_GOV row in a US-only query).
+
+- id: t18
+  question: "For each year from 2018 through 2025, list the year (as a number), the number of Alzheimer's disease trials that started that year whose lead sponsor is recorded as OTHER, and how many of them have at least one collaborator recorded as NIH."
+  category: aggregation
+  gold_sql: |
+    SELECT EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+           COUNT(*) AS other_lead_trials,
+           COUNT(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM ctgov.sponsors AS c
+             WHERE c.nct_id = s.nct_id
+               AND c.lead_or_collaborator = 'collaborator'
+               AND c.agency_class = 'NIH'
+           )) AS with_nih_collaborator
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS lead
+      ON lead.nct_id = s.nct_id AND lead.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND lead.agency_class = 'OTHER'
+      AND s.nct_id IN (
+        SELECT nct_id FROM ctgov.browse_conditions
+        WHERE downcase_mesh_term = 'alzheimer disease'
+        UNION
+        SELECT nct_id FROM ctgov.conditions
+        WHERE downcase_name LIKE '%alzheimer%'
+      )
+    GROUP BY 1
+    ORDER BY 1;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL', grouped by the year of start_date. A lead
+    sponsor recorded as OTHER is a lead_or_collaborator = 'lead' row with
+    agency_class = 'OTHER' (other non-industry classes such as OTHER_GOV
+    are not included). A collaborator recorded as NIH is a
+    lead_or_collaborator = 'collaborator' row with agency_class = 'NIH'.
+    In this set every NIH institute is recorded with that class (for
+    example National Institute on Aging (NIA), National Institute of
+    Mental Health (NIMH), National Center for Complementary and
+    Integrative Health (NCCIH)), while name matching also catches non-US
+    bodies such as National Institute for Health Research, United Kingdom
+    (OTHER_GOV), so the class, not the name, is the test. Each trial is counted once,
+    however many NIH collaborators it has. Expected output columns, as the
+    question states: the year as an integer, the number of trials and the
+    number with an NIH collaborator, one row per year. Expected result on
+    the 2026-11-03 snapshot: (2018, 104, 23), (2019, 135, 34), (2020, 100,
+    33), (2021, 124, 36), (2022, 130, 28), (2023, 126, 33), (2024, 123, 32),
+    (2025, 123, 24); 965 trials, 243 with an NIH collaborator. Likely wrong
+    answers: counting NIH collaborator rows ((2018, 104, 25), (2019, 135,
+    38), ...); matching NIH by name with ILIKE '%national institute%' or
+    '%NIH%' ((2018, 104, 21), (2019, 135, 35), ...); only the National
+    Institute on Aging ((2018, 104, 21), (2019, 135, 27), ...); any lead
+    class ((2018, 154, 26) ... (2025, 186, 27)); any non-industry lead
+    ((2019, 140, 34) ... (2025, 130, 25)); estimated starts included
+    ((2018, 106, 23) ... (2025, 165, 25)); all study types ((2018, 138, 28)
+    ... (2025, 165, 31)); MeSH-only definition ((2018, 103, 23) ... (2025,
+    108, 23)); free-text-only definition ((2018, 86, 16) ... (2025, 102,
+    19)).
+
+- id: t19
+  question: "For each year from 2020 through 2024, list the year (as a number), the number of Phase 3 trials that started that year with sites in exactly one country, and the number with sites in two or more countries."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             (SELECT COUNT(DISTINCT f.country)
+              FROM ctgov.facilities AS f
+              WHERE f.nct_id = s.nct_id) AS countries
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2020-01-01'
+        AND s.start_date < DATE '2025-01-01'
+    )
+    SELECT start_year,
+           COUNT(*) FILTER (WHERE countries = 1) AS one_country,
+           COUNT(*) FILTER (WHERE countries >= 2) AS two_or_more_countries
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or PHASE2/PHASE3.
+    Started means start_date_type = 'ACTUAL', grouped by the year of
+    start_date. The number of countries is the number of distinct
+    facilities.country values for the trial, as recorded; no facility row
+    in this set has a null or blank country. Territories are their own
+    countries, as in t12, so a trial with sites in the United States and
+    Puerto Rico has two. Trials that list no site (2020: 9, 2021: 6, 2022:
+    6, 2023: 3, 2024: 6) are in neither column. Each trial is counted once.
+    The 2024 row plus its 6 trials without sites gives 1,678, as in t05.
+    Expected output columns, as the question states: the year as an
+    integer, the number of single-country trials and the number of
+    multi-country trials, one row per year. Expected result on the
+    2026-11-03 snapshot: (2020, 1326, 560), (2021, 1364, 647), (2022, 1226,
+    532), (2023, 1234, 480), (2024, 1174, 498). Likely wrong answers:
+    PHASE3 only ((2020, 1038, 495) ... (2024, 940, 450)); estimated starts
+    included ((2020, 1450, 563) ... (2024, 1313, 508)); territories merged
+    into the United States ((2020, 1344, 542) ... (2024, 1186, 486));
+    trials without sites counted as single-country ((2020, 1335, 560) ...
+    (2024, 1180, 498)); site rows instead of countries ((2020, 780, 1106)
+    ... (2024, 730, 942)).
+
+- id: t20
+  question: "List the NCT IDs of Phase 2 Alzheimer's disease trials with an industry lead sponsor that started from 2018 through 2025, have since been terminated, and had sites both in the United States and in at least one other country."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND s.overall_status = 'TERMINATED'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country <> 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2; PHASE2/PHASE3 is Phase 3 and is excluded. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. Industry lead sponsor means the lead_or_collaborator =
+    'lead' row has agency_class = 'INDUSTRY'. Terminated means the
+    study-level overall_status = 'TERMINATED' (q03). Sites in both means at
+    least one facilities row with country = 'United States' and at least
+    one with another country value; no site in this set is in a US
+    territory and none has a null country. The answer is a list of
+    distinct nct_ids, one row each. Expected result on the 2026-11-03
+    snapshot: 11 nct_ids, all PHASE2 (no PHASE1/PHASE2 trial qualifies):
+    NCT03352557, NCT03712787, NCT03980730, NCT04592341, NCT04619420,
+    NCT04795466, NCT05352763, NCT05602727, NCT05744401, NCT06079190,
+    NCT06721156. Of the 24 terminated industry-led Phase 2 trials in the
+    period, 7 have US sites only and 6 have no US site. Including estimated
+    starts or industry in any sponsor role changes nothing here. Likely
+    wrong answers: 18 (a US site only), 17 (a non-US site only), 24 (no
+    site condition), 12 (PHASE2/PHASE3 included, adding NCT05267535), 13
+    (actual starts with no start-year limit, adding NCT02791191 and
+    NCT03289143), 665 rows
+    (one per site, without DISTINCT).
+
+- id: t21
+  question: "For Alzheimer's disease trials that started from 2018 through 2025 and have at least one site in the United States, list each overall status (as recorded) with the number of Phase 2 trials and the number of Phase 3 trials. Include only statuses that have at least one Phase 2 or Phase 3 trial."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             s.overall_status,
+             CASE
+               WHEN s.phase IN ('PHASE2', 'PHASE1/PHASE2') THEN 2
+               WHEN s.phase IN ('PHASE3', 'PHASE2/PHASE3') THEN 3
+             END AS phase_group
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+        AND EXISTS (
+          SELECT 1 FROM ctgov.facilities AS f
+          WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+        )
+    )
+    SELECT overall_status,
+           COUNT(*) FILTER (WHERE phase_group = 2) AS phase2_trials,
+           COUNT(*) FILTER (WHERE phase_group = 3) AS phase3_trials
+    FROM trials
+    GROUP BY overall_status
+    ORDER BY COUNT(*) DESC, overall_status;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. Phase 2 means PHASE2 or PHASE1/PHASE2; Phase 3 means PHASE3
+    or PHASE2/PHASE3, so each trial is in exactly one column. A US site is
+    a facilities row with country = 'United States'; counting US
+    territories as US changes nothing here. The status is the study-level
+    overall_status as recorded, so WITHDRAWN trials with an actual start
+    date are kept as their own row. Each trial is counted once. Expected
+    output columns, as the question states: the status, the number of
+    Phase 2 trials and the number of Phase 3 trials, one row per status.
+    Expected result on the 2026-11-03 snapshot: ACTIVE_NOT_RECRUITING 21,
+    16; COMPLETED 80, 23; ENROLLING_BY_INVITATION 3, 1; RECRUITING 39, 19;
+    SUSPENDED 0, 1; TERMINATED 21, 17; UNKNOWN 7, 0; WITHDRAWN 3, 1 (174
+    Phase 2 and 78 Phase 3 in all). Likely wrong answers: raw phase values
+    only (ACTIVE_NOT_RECRUITING 17, 14; COMPLETED 61, 18; RECRUITING 30,
+    16; TERMINATED 20, 14; UNKNOWN 6, 0; WITHDRAWN 2, 1; others
+    unchanged); PHASE2/PHASE3 also counted as Phase 2 (Phase 2 column
+    ACTIVE_NOT_RECRUITING 23, COMPLETED 85, RECRUITING 42, TERMINATED 24;
+    others unchanged); no US-site condition (ACTIVE_NOT_RECRUITING 29, 18;
+    COMPLETED 112, 31; ENROLLING_BY_INVITATION 5, 1; RECRUITING 54, 34;
+    SUSPENDED 0, 1; TERMINATED 28, 17; UNKNOWN 20, 6; WITHDRAWN 4, 2);
+    estimated starts included (adds NOT_YET_RECRUITING 1, 0; UNKNOWN 10,
+    0; WITHDRAWN 4, 1); MeSH-only definition (168 Phase 2 and 68 Phase 3
+    in all, instead of 174 and 78).
+
+- id: t22
+  question: "For trials whose lead sponsor is recorded as NIH and that started from 2019 through 2024, list each start year, the number of such trials, and how many of them have at least one site outside the United States."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country <> 'United States'
+             ) AS has_non_us_site
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2019-01-01'
+        AND s.start_date < DATE '2025-01-01'
+        AND sp.agency_class = 'NIH'
+    )
+    SELECT start_year,
+           COUNT(*) AS nih_led_trials,
+           COUNT(*) FILTER (WHERE has_non_us_site) AS with_site_outside_us
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Started means start_date_type = 'ACTUAL'
+    with start_date from 2019-01-01 through 2024-12-31; the year is the
+    calendar year of start_date. Lead sponsor recorded as NIH means the
+    lead_or_collaborator = 'lead' row has agency_class = 'NIH'; sponsor
+    names are not used. A site outside the United States is a facilities
+    row whose country is not 'United States'. US territories are separate
+    countries, so a Puerto Rico or Guam site counts as outside the United
+    States; this matters here, because 32 trials (mostly with Puerto Rico
+    sites) have no other non-US site. No facility row in this set has a
+    null country. The 5 trials that list no site count in the first column
+    only. Each trial is counted once. Expected output columns, as the
+    question states: the start year, the number of NIH-led trials and the
+    number with a site outside the US, one row per year. Expected result on
+    the 2026-11-03 snapshot: (2019, 176, 35), (2020, 126, 36), (2021, 151,
+    23), (2022, 127, 17), (2023, 126, 26), (2024, 131, 28). Likely wrong
+    answers: US territories counted as US ((2019, 176, 28), (2020, 126,
+    28), (2021, 151, 22), (2022, 127, 14), (2023, 126, 17), (2024, 131,
+    24)); estimated starts included ((2019, 181, 35), (2020, 130, 36),
+    (2021, 153, 23), (2022, 130, 17), (2023, 129, 26), (2024, 138, 30));
+    all study types ((2019, 213, 42), (2020, 191, 40), (2021, 215, 33),
+    (2022, 171, 19), (2023, 161, 26), (2024, 160, 32)); non-US facility
+    rows counted instead of trials (2019: 191, 2020: 318, 2021: 177, 2022:
+    80, 2023: 111, 2024: 160 in the second column); trials with no US site
+    counted instead (11, 9, 4, 6, 5, 4); NIH in any sponsor role (9,170
+    trials over the six years).
+
+- id: t23
+  question: "List the NCT IDs of Phase 3 Alzheimer's disease trials with an industry lead sponsor that started from 2018 through 2025 and have at least one site in Japan."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'Japan'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or
+    PHASE2/PHASE3. Started means start_date_type = 'ACTUAL' with start_date
+    from 2018-01-01 through 2025-12-31. Industry lead sponsor means the
+    lead_or_collaborator = 'lead' row has agency_class = 'INDUSTRY'. A site
+    in Japan is a facilities row with country = 'Japan', as recorded. The
+    answer is a list of distinct nct_ids, one row each. Expected result on
+    the 2026-11-03 snapshot: 27 nct_ids (26 PHASE3 and 1 PHASE2/PHASE3,
+    NCT03620981), from NCT03443973 to NCT07177352. The list keeps
+    NCT06563895, a transthyretin amyloidosis trial indexed under the MeSH
+    term "Alzheimer Disease" (the known limit of the q06 definition).
+    Including estimated starts changes nothing here. Likely wrong answers:
+    26 (PHASE3 only), 28 (industry in any sponsor role, or no sponsor
+    condition: both add NCT05269394, led by Washington University with
+    Eisai as a collaborator), 22 (MeSH-only definition), 44 (Phase 2
+    included), 44 (no start-year limit).
+
+- id: t24
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each start year, the number of trials, how many include at least one intervention of type DRUG, and how many include at least one intervention of type BEHAVIORAL."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             EXISTS (
+               SELECT 1 FROM ctgov.interventions AS i
+               WHERE i.nct_id = s.nct_id AND i.intervention_type = 'DRUG'
+             ) AS has_drug,
+             EXISTS (
+               SELECT 1 FROM ctgov.interventions AS i
+               WHERE i.nct_id = s.nct_id AND i.intervention_type = 'BEHAVIORAL'
+             ) AS has_behavioral
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    )
+    SELECT start_year,
+           COUNT(*) AS ad_trials,
+           COUNT(*) FILTER (WHERE has_drug) AS with_drug,
+           COUNT(*) FILTER (WHERE has_behavioral) AS with_behavioral
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31; the year is the calendar year of start_date. Intervention
+    type is taken as recorded: BIOLOGICAL and DIETARY_SUPPLEMENT are not
+    DRUG. A trial with both types counts in both columns (5 trials in all:
+    1 in 2018, 1 in 2020, 2 in 2024, 1 in 2025), and a trial with several
+    DRUG rows counts once. Every trial in this set has at least one
+    intervention row. The trial column sums to 1,395, the same base as
+    t17. Expected output columns, as the question states: the start year,
+    the number of trials, the number with a DRUG intervention and the
+    number with a BEHAVIORAL intervention, one row per year. Expected
+    result on the 2026-11-03 snapshot: (2018, 154, 68, 29), (2019, 176, 55,
+    55), (2020, 149, 54, 43), (2021, 182, 74, 48), (2022, 192, 75, 35),
+    (2023, 175, 47, 56), (2024, 181, 62, 56), (2025, 186, 58, 39). Likely
+    wrong answers: DRUG or BIOLOGICAL in the drug column (70, 60, 59, 79,
+    78, 55, 65, 62); intervention rows counted instead of trials (drug 110,
+    95, 89, 143, 128, 90, 119, 110; behavioral 49, 88, 60, 71, 55, 88, 80,
+    56); only trials with one of the two types (drug 67, 55, 53, 74, 75,
+    47, 60, 57; behavioral 28, 55, 42, 48, 35, 56, 54, 38); estimated
+    starts included (drug 69, 60, 57, 77, 79, 51, 70, 76; behavioral 29,
+    55, 43, 48, 38, 59, 65, 47); all study types (drug 72, 55, 58, 80, 79,
+    54, 65, 62; behavioral 31, 58, 43, 51, 37, 60, 58, 40).
+
+- id: t25
+  question: "For Phase 3 trials that started in 2023, list each country other than the United States that has sites in at least 200 of those trials, the number of those trials with a site in that country, and how many of them also have at least one site in the United States."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2023-01-01'
+        AND s.start_date < DATE '2024-01-01'
+    ),
+    trial_countries AS (
+      SELECT DISTINCT t.nct_id, t.has_us_site, f.country
+      FROM trials AS t
+      JOIN ctgov.facilities AS f ON f.nct_id = t.nct_id
+      WHERE f.country <> 'United States'
+    )
+    SELECT country,
+           COUNT(*) AS phase3_trials,
+           COUNT(*) FILTER (WHERE has_us_site) AS also_us_site
+    FROM trial_countries
+    GROUP BY country
+    HAVING COUNT(*) >= 200
+    ORDER BY COUNT(*) DESC, country;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or PHASE2/PHASE3.
+    Started in 2023 means start_date_type = 'ACTUAL' with start_date in
+    2023. Country is facilities.country as recorded; country values have
+    no spelling variants and no facility row in this set has a null or
+    blank country. A US site is a facilities row with country = 'United
+    States'; US territories are separate countries, which changes nothing
+    here (Puerto Rico has 86 trials, below the threshold). Each trial is
+    counted once per country, however many sites it has there. The base
+    is 1,717 Phase 3 trials, 650 of them with a US site. Expected output
+    columns, as the question states: the country, the number of trials
+    with a site there and how many of those also have a US site, one row
+    per country. Expected result on the 2026-11-03 snapshot (11 rows):
+    China 516, 146; Spain 316, 263; Canada 307, 270; France 305, 221;
+    Germany 289, 245; United Kingdom 271, 239; Italy 268, 232; Poland 238,
+    213; Japan 218, 180; South Korea 217, 170; Australia 213, 195. The
+    next country is Brazil with 178. Likely wrong answers: the United
+    States row kept (adds United States 650, 650); PHASE3 only (10 rows,
+    Australia drops to 193; China 469, 141; Spain 287, 241); estimated
+    starts included (China 554, 146; Spain 322, 266; Canada 311, 272);
+    facility rows counted instead of trials (China 6851, 3446; Spain 2659,
+    2361); PHASE2 trials also included (China 1238, Spain 516, and more
+    countries).
+
+- id: t26
+  question: "List the NCT IDs of Phase 2 Alzheimer's disease trials that started from 2018 through 2025, have an industry lead sponsor, and have at least one collaborator recorded as NIH."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.sponsors AS c
+        WHERE c.nct_id = s.nct_id
+          AND c.lead_or_collaborator = 'collaborator'
+          AND c.agency_class = 'NIH'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2; PHASE2/PHASE3 is Phase 3 and is excluded. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. Industry lead sponsor means the lead_or_collaborator =
+    'lead' row has agency_class = 'INDUSTRY'. A collaborator recorded as
+    NIH is a lead_or_collaborator = 'collaborator' row with agency_class =
+    'NIH'; here it is the National Institute on Aging in 12 trials, the
+    National Institutes of Health in NCT05986721, and both in NCT04538066.
+    Matching NIH by sponsor name gives the same 14 here. The answer is a
+    list of distinct nct_ids, one row each. Expected result on the
+    2026-11-03 snapshot: 14 nct_ids (13 PHASE2 and 1 PHASE1/PHASE2,
+    NCT03493282), from NCT03493282 to NCT05986721. No trial in this period
+    has an NIH lead with an industry collaborator, so reading the roles the
+    other way round gives an empty list. Likely wrong answers: 13 (PHASE2
+    only), 15 (PHASE2/PHASE3 included), 15 rows (one per NIH collaborator
+    row, without DISTINCT: NCT04538066 twice), 16 (estimated starts
+    included), 16 (no start-year limit), 13 (MeSH-only definition), 35 (any
+    phase).
+
+- id: t27
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, have an industry lead sponsor, and have at least one site in the United States, list each start year with the number of Phase 2 trials and the number of Phase 3 trials."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             CASE
+               WHEN s.phase IN ('PHASE2', 'PHASE1/PHASE2') THEN 2
+               WHEN s.phase IN ('PHASE3', 'PHASE2/PHASE3') THEN 3
+             END AS phase_group
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND sp.agency_class = 'INDUSTRY'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+        AND EXISTS (
+          SELECT 1 FROM ctgov.facilities AS f
+          WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+        )
+    )
+    SELECT start_year,
+           COUNT(*) FILTER (WHERE phase_group = 2) AS phase2_trials,
+           COUNT(*) FILTER (WHERE phase_group = 3) AS phase3_trials
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31; the year is the calendar year of start_date. Phase 2
+    means PHASE2 or PHASE1/PHASE2; Phase 3 means PHASE3 or PHASE2/PHASE3,
+    so each trial is in exactly one column. Industry lead sponsor means the
+    lead_or_collaborator = 'lead' row has agency_class = 'INDUSTRY'. A US
+    site is a facilities row with country = 'United States'; counting US
+    territories as US changes nothing here. Each trial is counted once.
+    Every year has at least one trial, so there are 8 rows. Expected output
+    columns, as the question states: the start year, the number of Phase 2
+    trials and the number of Phase 3 trials, one row per year. Expected
+    result on the 2026-11-03 snapshot: (2018, 13, 6), (2019, 10, 5),
+    (2020, 14, 10), (2021, 14, 11), (2022, 13, 10), (2023, 8, 6), (2024,
+    12, 6), (2025, 10, 12) (94 Phase 2 and 66 Phase 3 in all). Likely wrong
+    answers: no US-site condition ((2018, 19, 9), (2019, 12, 6), (2020, 17,
+    12), (2021, 15, 12), (2022, 18, 12), (2023, 15, 7), (2024, 17, 8),
+    (2025, 18, 17), the industry row of q08 split by year); raw phase
+    values only ((2018, 12, 5), (2019, 9, 4), (2020, 10, 9), (2021, 10,
+    10), (2022, 11, 9), (2023, 4, 4), (2024, 12, 5), (2025, 9, 12));
+    industry in any sponsor role ((2018, 13, 7), (2019, 13, 5), (2020, 14,
+    11), (2021, 16, 12), (2022, 17, 11), (2023, 9, 6), (2024, 14, 9),
+    (2025, 12, 12)); PHASE2/PHASE3 also counted as Phase 2 (Phase 2 column
+    14, 11, 15, 15, 14, 10, 13, 10); estimated starts included (2022 and
+    2023 Phase 2 become 14 and 9); MeSH-only definition ((2018, 13, 5),
+    (2019, 10, 5), (2020, 14, 9), (2021, 13, 10), (2022, 12, 8), (2023, 7,
+    3), (2024, 10, 5), (2025, 9, 12)).
+
+- id: t28
+  question: "For observational studies that started in 2024, list each lead sponsor class (as recorded), the number of studies, how many have at least one site in the United States, and how many have at least one collaborator recorded as industry."
+  category: aggregation
+  gold_sql: |
+    WITH obs AS (
+      SELECT s.nct_id,
+             sp.agency_class AS lead_class,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site,
+             EXISTS (
+               SELECT 1 FROM ctgov.sponsors AS c
+               WHERE c.nct_id = s.nct_id
+                 AND c.lead_or_collaborator = 'collaborator'
+                 AND c.agency_class = 'INDUSTRY'
+             ) AS has_industry_collaborator
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'OBSERVATIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2024-01-01'
+        AND s.start_date < DATE '2025-01-01'
+    )
+    SELECT lead_class AS lead_sponsor_class,
+           COUNT(*) AS observational_studies,
+           COUNT(*) FILTER (WHERE has_us_site) AS with_us_site,
+           COUNT(*) FILTER (WHERE has_industry_collaborator) AS with_industry_collaborator
+    FROM obs
+    GROUP BY lead_class
+    ORDER BY COUNT(*) DESC, lead_class;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Observational means
+    study_type = 'OBSERVATIONAL', patient registries included (t04);
+    EXPANDED_ACCESS and null study types are not observational. Started in
+    2024 means start_date_type = 'ACTUAL' with start_date in 2024. The
+    class is the agency_class of the lead_or_collaborator = 'lead' row, as
+    recorded, including the value UNKNOWN; no lead row in this set has a
+    null class. A US site is a facilities row with country = 'United
+    States'. A collaborator recorded as industry is a lead_or_collaborator
+    = 'collaborator' row with agency_class = 'INDUSTRY' (CROs and
+    affiliates count as recorded), so an industry-led study with an
+    industry collaborator counts in the last column. Each study is counted
+    once. Expected output columns, as the question states: the class, the
+    number of studies, the number with a US site and the number with an
+    industry collaborator, one row per class. Expected result on the
+    2026-11-03 snapshot (7 rows, 7,894 studies in all): OTHER 6564, 792,
+    236; INDUSTRY 939, 399, 75; OTHER_GOV 282, 0, 2; NETWORK 63, 15, 8;
+    NIH 29, 25, 0; FED 16, 16, 0; UNKNOWN 1, 0, 0. INDIV appears only for
+    other study types, so it has no row. Likely wrong answers: US
+    territories counted as US (OTHER 6564, 793; INDUSTRY 939, 400; others
+    unchanged); estimated starts included (OTHER 8468, 818, 271; INDUSTRY
+    1116, 456, 79; OTHER_GOV 365, 0, 5; NETWORK 68, 15, 8; others
+    unchanged); US facility rows counted instead of studies (OTHER 1962;
+    INDUSTRY 2317; NETWORK 18; NIH 35; FED 52); industry in any sponsor
+    role in the last column (INDUSTRY 939 instead of 75).
+
+- id: t29
+  question: "List the NCT IDs of Phase 2 Alzheimer's disease trials that are currently recruiting, have a lead sponsor recorded as OTHER, and have at least one site in the United States."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+      AND s.overall_status = 'RECRUITING'
+      AND sp.agency_class = 'OTHER'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2; PHASE2/PHASE3 is Phase 3 and is excluded. Currently
+    recruiting means the study-level overall_status = 'RECRUITING' only
+    (q09 rule); NOT_YET_RECRUITING and ENROLLING_BY_INVITATION are
+    not recruiting, and site-level facilities.status is not used. Lead
+    sponsor recorded as OTHER means the lead_or_collaborator = 'lead' row
+    has agency_class = 'OTHER'. A US site is a facilities row with country
+    = 'United States'; counting US territories as US changes nothing here.
+    The question has no start-date condition, so a recruiting trial with
+    an estimated start date stays (NCT07693140, estimated start
+    2026-07-15). The answer is a list of distinct nct_ids, one row each.
+    Expected result on the 2026-11-03 snapshot: 33 nct_ids (25 PHASE2 and
+    8 PHASE1/PHASE2), from NCT02649985 to NCT07693140. The MeSH-only
+    definition gives the same 33. Likely wrong answers: 25 (PHASE2 only),
+    35 (PHASE2/PHASE3 included), 32 (actual starts only, dropping
+    NCT07693140), 34 (OTHER in any sponsor role), 44 (NOT_YET_RECRUITING
+    and ENROLLING_BY_INVITATION included), 36 (a US site whose
+    facilities.status is RECRUITING instead of the study status), 40 rows
+    (one per US site, without DISTINCT), 46 (no US-site condition), 53 (any
+    lead class).
+
+- id: t30
+  question: "For Phase 2 and Phase 3 Alzheimer's disease trials that started from 2018 through 2025, list each country that has sites in at least 40 of those trials, with the number of Phase 2 trials and the number of Phase 3 trials that have a site in that country."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             CASE
+               WHEN s.phase IN ('PHASE2', 'PHASE1/PHASE2') THEN 2
+               WHEN s.phase IN ('PHASE3', 'PHASE2/PHASE3') THEN 3
+             END AS phase_group
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    ),
+    trial_countries AS (
+      SELECT DISTINCT t.nct_id, t.phase_group, f.country
+      FROM trials AS t
+      JOIN ctgov.facilities AS f ON f.nct_id = t.nct_id
+    )
+    SELECT country,
+           COUNT(*) FILTER (WHERE phase_group = 2) AS phase2_trials,
+           COUNT(*) FILTER (WHERE phase_group = 3) AS phase3_trials
+    FROM trial_countries
+    GROUP BY country
+    HAVING COUNT(*) >= 40
+    ORDER BY COUNT(*) DESC, country;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2; Phase 3 means PHASE3 or PHASE2/PHASE3, so each trial is
+    in exactly one column. Started means start_date_type = 'ACTUAL' with
+    start_date from 2018-01-01 through 2025-12-31. Country is
+    facilities.country as recorded; no facility row in this set has a null
+    or blank country, and US territories are separate countries (Puerto
+    Rico has 23 trials, below the threshold; every Puerto Rico trial here
+    also has a US site, so merging changes nothing). The threshold of 40
+    applies to Phase 2 and Phase 3 trials together, and each trial is
+    counted once per country, however many sites it has there. The United
+    States row matches t21 (174 and 78). Expected output columns, as the
+    question states: the country, the number of Phase 2 trials and the
+    number of Phase 3 trials, one row per country. Expected result on the
+    2026-11-03 snapshot (12 rows): United States 174, 78; Canada 33, 43;
+    Spain 31, 36; United Kingdom 25, 39; Australia 27, 31; France 17, 31;
+    Italy 17, 30; Poland 20, 27; Japan 18, 28; South Korea 13, 32;
+    Netherlands 20, 23; Germany 16, 26. The next country is China with 38.
+    Likely wrong answers: raw phase values only (Germany and Netherlands
+    drop below 40; United States 139, 65; Canada 28, 36); estimated starts
+    included (United States 179, 78; Canada 34, 43; Spain 31, 37;
+    Australia 28, 31; South Korea 14, 32; China reaches 39, still out);
+    MeSH-only definition (Germany 38, Japan 39 and South Korea 37 drop
+    below 40; United States 168, 68);
+    facility rows counted instead of trials (United States 5,513 sites in
+    all); threshold applied to each phase separately.
+
+- id: t31
+  question: "For Phase 2 and Phase 3 trials that started in 2022, list each lead sponsor class (as recorded) with the number of Phase 2 trials, how many of those have since been terminated, the number of Phase 3 trials, and how many of those have since been terminated."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             sp.agency_class AS lead_class,
+             CASE
+               WHEN s.phase IN ('PHASE2', 'PHASE1/PHASE2') THEN 2
+               WHEN s.phase IN ('PHASE3', 'PHASE2/PHASE3') THEN 3
+             END AS phase_group,
+             s.overall_status = 'TERMINATED' AS is_terminated
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2022-01-01'
+        AND s.start_date < DATE '2023-01-01'
+    )
+    SELECT lead_class AS lead_sponsor_class,
+           COUNT(*) FILTER (WHERE phase_group = 2) AS phase2_trials,
+           COUNT(*) FILTER (WHERE phase_group = 2 AND is_terminated) AS phase2_terminated,
+           COUNT(*) FILTER (WHERE phase_group = 3) AS phase3_trials,
+           COUNT(*) FILTER (WHERE phase_group = 3 AND is_terminated) AS phase3_terminated
+    FROM trials
+    GROUP BY lead_class
+    ORDER BY COUNT(*) DESC, lead_class;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or PHASE1/PHASE2;
+    Phase 3 means PHASE3 or PHASE2/PHASE3, so each trial is in exactly one
+    phase. Started in 2022 means start_date_type = 'ACTUAL' with start_date
+    in 2022. The class is the agency_class of the lead_or_collaborator =
+    'lead' row, as recorded; no lead row in this set has a null class.
+    Terminated means the study-level overall_status = 'TERMINATED' (q03);
+    WITHDRAWN and SUSPENDED are not terminated. Each trial is counted once.
+    Expected output columns, as the question states: the class, the number
+    of Phase 2 trials, the number of those terminated, the number of Phase
+    3 trials and the number of those terminated, one row per class.
+    Expected result on the 2026-11-03 snapshot (8 rows): OTHER 1940, 152,
+    766, 42; INDUSTRY 1342, 256, 930, 109; NIH 70, 7, 6, 1; OTHER_GOV 60,
+    1, 41, 1; NETWORK 24, 4, 16, 1; FED 9, 0, 5, 0; INDIV 1, 0, 0, 0;
+    UNKNOWN 1, 0, 0, 0. Likely wrong answers: raw phase values only (OTHER
+    1583, 127, 579, 30; INDUSTRY 897, 167, 827, 89; NIH 51, 5, 4, 1;
+    OTHER_GOV 49, 0, 35, 0; NETWORK 21, 4, 14, 1; FED 8, 0, 4, 0; INDIV 1,
+    0, 0, 0; UNKNOWN 0s or missing); WITHDRAWN and SUSPENDED counted as
+    terminated (OTHER 1940, 231, 766, 64; INDUSTRY 1342, 288, 930, 124;
+    NIH 70, 11, 6, 1; OTHER_GOV 60, 1, 41, 3; NETWORK 24, 6, 16, 2; FED 9,
+    1, 5, 0); estimated starts included (OTHER 2278, 152, 906, 42;
+    INDUSTRY 1468, 256, 989, 109; OTHER_GOV 78, 1, 47, 1; NIH 72, 7, 6, 1;
+    NETWORK 29, 4, 17, 1; FED 9, 0, 6, 0; UNKNOWN 2, 0, 0, 0); PHASE2/PHASE3
+    also counted as Phase 2 (Phase 2 columns OTHER 2127, 164; INDUSTRY
+    1445, 276; NIH 72, 7; OTHER_GOV 66, 2; NETWORK 26, 4; FED 10, 0).
+
+- id: t32
+  question: "List the NCT IDs of Phase 2 Alzheimer's disease trials with an industry lead sponsor that started from 2018 through 2025 and include at least one intervention of type BIOLOGICAL."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.interventions AS i
+        WHERE i.nct_id = s.nct_id AND i.intervention_type = 'BIOLOGICAL'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2; no Phase 3 Alzheimer's trial in this period has a
+    BIOLOGICAL intervention. Started means start_date_type = 'ACTUAL' with
+    start_date from 2018-01-01 through 2025-12-31. Industry lead sponsor
+    means the lead_or_collaborator = 'lead' row has agency_class =
+    'INDUSTRY'. Intervention type is taken as recorded: only
+    intervention_type = 'BIOLOGICAL' counts, so antibodies recorded as DRUG
+    are not included. NCT04228666 is WITHDRAWN but has an actual start
+    date, so it stays under the decided rule. The answer is a list of
+    distinct nct_ids, one row each. Expected result on the 2026-11-03
+    snapshot: 14 nct_ids (7 PHASE2 and 7 PHASE1/PHASE2), from NCT03531710
+    to NCT07228078. Likely wrong answers: 7 (PHASE2 only), 16 (estimated
+    starts included), 15 (industry in any sponsor role, adding
+    NCT04388982, led by Ruijin Hospital), 19 (any lead class), 13 (MeSH-only
+    definition, or WITHDRAWN dropped), 23 (no start-year limit), 27 (PHASE1
+    and EARLY_PHASE1 included), 29 rows (one per BIOLOGICAL intervention,
+    without DISTINCT).
+
+- id: t33
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each lead sponsor class (as recorded) with the number of trials that have sites in exactly one country, the number with sites in two to four countries, and the number with sites in five or more countries."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             sp.agency_class AS lead_class,
+             (SELECT COUNT(DISTINCT f.country)
+              FROM ctgov.facilities AS f
+              WHERE f.nct_id = s.nct_id) AS n_countries
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    )
+    SELECT lead_class AS lead_sponsor_class,
+           COUNT(*) FILTER (WHERE n_countries = 1) AS one_country,
+           COUNT(*) FILTER (WHERE n_countries BETWEEN 2 AND 4) AS two_to_four_countries,
+           COUNT(*) FILTER (WHERE n_countries >= 5) AS five_or_more_countries
+    FROM trials
+    GROUP BY lead_class
+    ORDER BY COUNT(*) DESC, lead_class;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31. The class is the agency_class of the lead_or_collaborator =
+    'lead' row, as recorded. Countries are the distinct facilities.country
+    values of a trial, as recorded; no facility row in this set has a null
+    or blank country. US territories are separate countries, which matters
+    here: three industry-led trials with sites only in the United States and
+    Puerto Rico have two countries, and NCT05575076 has five with Puerto
+    Rico. The 5 trials that list no site (OTHER 3, INDUSTRY 2) are in no
+    column; with them the six rows add up to the 1,395 trials of t17. Each
+    trial is counted once. Expected output columns, as the question states:
+    the class and the three bucket counts, one row per class. Expected
+    result on the 2026-11-03 snapshot: OTHER 944, 12, 6; INDUSTRY 262, 63,
+    71; OTHER_GOV 19, 0, 0; FED 6, 0, 0; NIH 4, 0, 0; NETWORK 3, 0, 0.
+    Likely wrong answers: US territories merged into the United States
+    (INDUSTRY 265, 61, 70; others unchanged); estimated starts included
+    (OTHER 1008, 12, 6; INDUSTRY 283, 64, 71; OTHER_GOV 20, 0, 0; FED 7, 0,
+    0; others unchanged); all study types (OTHER 1272, 19, 8; INDUSTRY 304,
+    66, 72; OTHER_GOV 26, 1, 0; FED 8, 0, 0; NIH 5, 0, 0; NETWORK 9, 0, 0);
+    buckets cut at 2-5 and 6 or more (OTHER 944, 13, 5; INDUSTRY 262, 71,
+    63); trials with no site put in the first column (OTHER 947; INDUSTRY
+    264).
+
+- id: t34
+  question: "List the NCT IDs of Phase 3 trials with an industry lead sponsor that started in 2024 and have sites in at least 30 countries."
+  category: multi_table
+  gold_sql: |
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    JOIN ctgov.facilities AS f
+      ON f.nct_id = s.nct_id
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2024-01-01'
+      AND s.start_date < DATE '2025-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+    GROUP BY s.nct_id
+    HAVING COUNT(DISTINCT f.country) >= 30
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or PHASE2/PHASE3.
+    Started in 2024 means start_date_type = 'ACTUAL' with start_date in
+    2024. Industry lead sponsor means the lead_or_collaborator = 'lead' row
+    has agency_class = 'INDUSTRY'. Countries are the distinct
+    facilities.country values of a trial, as recorded; US territories are
+    separate countries (merging them changes nothing at this threshold),
+    and no trial near the threshold has a facility row with a null or blank
+    country. "At least 30" includes trials with exactly 30 countries (5
+    trials); 6 more have 29. The most is 47 countries (NCT06372145 and
+    NCT06430801). The answer is a list of distinct nct_ids, one row each.
+    Expected result on the 2026-11-03 snapshot: 29 nct_ids (28 PHASE3 and 1
+    PHASE2/PHASE3), from NCT05485961 to NCT06632457. Including estimated
+    starts, industry in any sponsor role, or any lead class changes nothing
+    here. Likely wrong answers: 24 (more than 30 countries), 28 (PHASE3
+    only), 31 (Phase 2 included), 76 (at least 25 countries), 400 (at
+    least 30 facility rows instead of 30 distinct countries).
+
+- id: t35
+  question: "List the NCT IDs of observational Alzheimer's disease studies that started from 2018 through 2025, have an industry lead sponsor, and have at least one site in the United States."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    JOIN ctgov.sponsors AS sp
+      ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+    WHERE s.study_type = 'OBSERVATIONAL'
+      AND s.start_date_type = 'ACTUAL'
+      AND s.start_date >= DATE '2018-01-01'
+      AND s.start_date < DATE '2026-01-01'
+      AND sp.agency_class = 'INDUSTRY'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Observational means study_type = 'OBSERVATIONAL', patient
+    registries included (t04); EXPANDED_ACCESS is not observational (adding
+    it changes nothing here). Started means start_date_type = 'ACTUAL' with
+    start_date from 2018-01-01 through 2025-12-31. Industry lead sponsor
+    means the lead_or_collaborator = 'lead' row has agency_class =
+    'INDUSTRY'. A US site is a facilities row with country = 'United
+    States'; counting US territories as US changes nothing here. The answer
+    is a list of distinct nct_ids, one row each. Expected result on the
+    2026-11-03 snapshot: 31 nct_ids (2 of them patient registries), from
+    NCT03447171 to NCT07821658. Including estimated starts changes nothing
+    here. Likely wrong answers: 29 (patient registries excluded), 29
+    (MeSH-only definition), 36 (industry in any sponsor role), 46 (no
+    US-site condition), 37 (no start-year limit), 154 (any lead class), 109
+    rows (one per US site, without DISTINCT), 259 (interventional trials
+    instead of observational studies, the INDUSTRY first column of t17).
+
+- id: t36
+  question: "For Alzheimer's disease trials that started from 2018 through 2025, list each start year, the number of trials, how many have a lead sponsor or collaborator recorded as NIH, and how many have a lead sponsor or collaborator recorded as industry."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id,
+             EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             EXISTS (
+               SELECT 1 FROM ctgov.sponsors AS sp
+               WHERE sp.nct_id = s.nct_id AND sp.agency_class = 'NIH'
+             ) AS has_nih,
+             EXISTS (
+               SELECT 1 FROM ctgov.sponsors AS sp
+               WHERE sp.nct_id = s.nct_id AND sp.agency_class = 'INDUSTRY'
+             ) AS has_industry
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    )
+    SELECT start_year,
+           COUNT(*) AS ad_trials,
+           COUNT(*) FILTER (WHERE has_nih) AS with_nih,
+           COUNT(*) FILTER (WHERE has_industry) AS with_industry
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Started means
+    start_date_type = 'ACTUAL' with start_date from 2018-01-01 through
+    2025-12-31; the year is the calendar year of start_date. "Lead sponsor
+    or collaborator recorded as NIH" means any sponsors row of the trial,
+    in either role, with agency_class = 'NIH'; the same for 'INDUSTRY'
+    (CROs and affiliates count as recorded). Sponsor names are not used:
+    matching names such as "National Institute" also catches institutes
+    outside the NIH and misses others. A trial with both counts in both
+    columns, and a trial with several NIH rows counts once. The trial
+    column matches t24, and the lead-only industry counts in the first
+    wrong answer below match the trial column of t11. Expected output columns, as the question states: the
+    start year, the number of trials, the number with NIH and the number
+    with industry, one row per year. Expected result on the 2026-11-03
+    snapshot: (2018, 154, 26, 54), (2019, 176, 40, 43), (2020, 149, 39,
+    52), (2021, 182, 48, 60), (2022, 192, 31, 72), (2023, 175, 38, 56),
+    (2024, 181, 34, 60), (2025, 186, 27, 62). Likely wrong answers: lead
+    role only (NIH 0, 2, 0, 2, 0, 0, 0, 0; industry 50, 36, 46, 52, 59,
+    45, 54, 56); collaborator role only (NIH 26, 38, 39, 46, 31, 38, 34,
+    27; industry 9, 12, 12, 12, 16, 16, 8, 13); NIH matched by name (24,
+    41, 37, 47, 29, 37, 34, 26); sponsor rows counted instead of trials
+    (NIH 28, 44, 41, 48, 32, 39, 35, 28; industry 60, 50, 59, 64, 79, 64,
+    62, 71); estimated starts included ((2018, 157, 26, 55) ... (2025, 241,
+    29, 75)); all study types ((2018, 192, 31, 59) ... (2025, 235, 34,
+    70)).
+
+- id: t37
+  question: "For currently recruiting Phase 3 trials with an industry lead sponsor that started from 2021 through 2026, list each start year, the number of trials, and how many of them have at least one site in the United States."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             EXTRACT(YEAR FROM s.start_date)::int AS start_year,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE3', 'PHASE2/PHASE3')
+        AND s.overall_status = 'RECRUITING'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2021-01-01'
+        AND s.start_date < DATE '2027-01-01'
+        AND sp.agency_class = 'INDUSTRY'
+    )
+    SELECT start_year,
+           COUNT(*) AS recruiting_trials,
+           COUNT(*) FILTER (WHERE has_us_site) AS with_us_site
+    FROM trials
+    GROUP BY start_year
+    ORDER BY start_year;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Phase 3 means PHASE3 or PHASE2/PHASE3.
+    Currently recruiting means the study-level overall_status =
+    'RECRUITING' only (q09 rule); site-level facilities.status is not
+    used. Started means start_date_type = 'ACTUAL' with start_date from
+    2021-01-01 through 2026-12-31; 2026 is a partial year (the latest
+    actual start is 2026-10-29, before the snapshot date). Industry lead
+    sponsor means the lead_or_collaborator = 'lead' row has agency_class =
+    'INDUSTRY'. A US site is a facilities row with country = 'United
+    States'; counting US territories as US changes nothing here. Each trial
+    is counted once. Expected output columns, as the question states: the
+    start year, the number of recruiting trials and the number with a US
+    site, one row per year. Expected result on the 2026-11-03 snapshot:
+    (2021, 40, 23), (2022, 76, 52), (2023, 141, 86), (2024, 255, 130),
+    (2025, 543, 322), (2026, 626, 399). Likely wrong answers: PHASE3 only
+    ((2021, 32, 17), (2022, 66, 44), (2023, 120, 75), (2024, 225, 117),
+    (2025, 488, 287), (2026, 560, 362)); estimated starts included (2023
+    142, 86; 2024 256, 131; 2025 547, 324; 2026 683, 445); industry in any
+    sponsor role ((2021, 49, 24), (2022, 98, 59), (2023, 172, 93), (2024,
+    298, 147), (2025, 582, 330), (2026, 656, 408)); NOT_YET_RECRUITING and
+    ENROLLING_BY_INVITATION also counted ((2021, 48, 29), (2022, 86, 62),
+    (2023, 154, 98), (2024, 264, 136), (2025, 565, 336), (2026, 640,
+    410)); a US site whose facilities.status is RECRUITING instead of any
+    US site (21, 49, 81, 123, 315, 380 in the last column).
+
+- id: t38
+  question: "List the NCT IDs of currently recruiting Phase 2 or Phase 3 Alzheimer's disease trials that have sites in both the United States and Canada."
+  category: multi_table
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    )
+    SELECT s.nct_id
+    FROM ctgov.studies AS s
+    WHERE s.study_type = 'INTERVENTIONAL'
+      AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+      AND s.overall_status = 'RECRUITING'
+      AND s.nct_id IN (SELECT nct_id FROM ad)
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+      )
+      AND EXISTS (
+        SELECT 1 FROM ctgov.facilities AS f
+        WHERE f.nct_id = s.nct_id AND f.country = 'Canada'
+      )
+    ORDER BY s.nct_id;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 means PHASE2 or
+    PHASE1/PHASE2 and Phase 3 means PHASE3 or PHASE2/PHASE3, so all four
+    values count. Currently recruiting means the study-level overall_status
+    = 'RECRUITING' only (q09 rule); site-level facilities.status is not
+    used. Sites in both means at least one facilities row with country =
+    'United States' and at least one with country = 'Canada'; counting US
+    territories as US changes nothing here. The question has no start-date
+    condition, so NCT07717411 (estimated start 2026-11-30) stays. The list
+    also keeps NCT06563895, a transthyretin amyloidosis trial indexed under
+    the MeSH term "Alzheimer Disease" (the known limit of the q06
+    definition). The answer is a list of distinct nct_ids, one row each.
+    Expected result on the 2026-11-03 snapshot: 17 nct_ids (4 PHASE2, 1
+    PHASE1/PHASE2, 9 PHASE3, 3 PHASE2/PHASE3; 15 industry-led, 2 led by
+    Washington University), from NCT05552157 to NCT07717411. Including
+    NOT_YET_RECRUITING and ENROLLING_BY_INVITATION changes nothing here.
+    Likely wrong answers: 13 (PHASE2 and PHASE3 only), 13 (MeSH-only
+    definition), 13 (US and Canadian sites whose facilities.status is
+    RECRUITING instead of the study status), 16 (actual starts only), 18
+    (any phase), 23 (a Canadian site only), 82 (a US or a Canadian site).
+
+- id: t39
+  question: "For Phase 2 and Phase 3 Alzheimer's disease trials that started from 2018 through 2025, list each intervention type (as recorded) with the number of trials that include it, how many of those have since been terminated, and how many are currently recruiting."
+  category: aggregation
+  gold_sql: |
+    WITH ad AS (
+      SELECT nct_id FROM ctgov.browse_conditions
+      WHERE downcase_mesh_term = 'alzheimer disease'
+      UNION
+      SELECT nct_id FROM ctgov.conditions
+      WHERE downcase_name LIKE '%alzheimer%'
+    ),
+    trials AS (
+      SELECT s.nct_id, s.overall_status
+      FROM ctgov.studies AS s
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.phase IN ('PHASE2', 'PHASE1/PHASE2', 'PHASE3', 'PHASE2/PHASE3')
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2018-01-01'
+        AND s.start_date < DATE '2026-01-01'
+        AND s.nct_id IN (SELECT nct_id FROM ad)
+    ),
+    trial_types AS (
+      SELECT DISTINCT t.nct_id, t.overall_status, i.intervention_type
+      FROM trials AS t
+      JOIN ctgov.interventions AS i ON i.nct_id = t.nct_id
+    )
+    SELECT intervention_type,
+           COUNT(*) AS trials,
+           COUNT(*) FILTER (WHERE overall_status = 'TERMINATED') AS terminated,
+           COUNT(*) FILTER (WHERE overall_status = 'RECRUITING') AS currently_recruiting
+    FROM trial_types
+    GROUP BY intervention_type
+    ORDER BY COUNT(*) DESC, intervention_type;
+  notes: >
+    Combines decided rules only. Alzheimer's disease study as defined in
+    q06. Trial means study_type = 'INTERVENTIONAL'. Phase 2 and Phase 3
+    means PHASE2, PHASE1/PHASE2, PHASE3 or PHASE2/PHASE3 (252 Phase 2 and
+    110 Phase 3 trials, as in q08). Started means start_date_type =
+    'ACTUAL' with start_date from 2018-01-01 through 2025-12-31.
+    Intervention type is taken as recorded. Terminated means overall_status
+    = 'TERMINATED' (q03); currently recruiting means overall_status =
+    'RECRUITING' (q09). Every one of the 362 trials has at least one
+    intervention row; 66 have more than one type and count once under
+    each, and a trial with several rows of one type counts once there.
+    GENETIC has no Phase 2 or Phase 3 trial, so it has no row. Over all
+    trials, 45 are terminated and 88 recruiting. Expected output columns,
+    as the question states: the intervention type, the number of trials,
+    the number terminated and the number recruiting, one row per type.
+    Expected result on the 2026-11-03 snapshot (10 rows): DRUG 311, 43,
+    73; OTHER 52, 3, 16; BIOLOGICAL 19, 2, 6; DEVICE 15, 1, 4; BEHAVIORAL
+    13, 1, 4; DIETARY_SUPPLEMENT 8, 0, 1; PROCEDURE 5, 0, 2;
+    DIAGNOSTIC_TEST 4, 1, 2; COMBINATION_PRODUCT 3, 0, 0; RADIATION 3, 1,
+    1. Likely wrong answers: raw phase values only (DRUG 261, 40, 61; OTHER
+    42, 3, 14; BIOLOGICAL 11, 2, 3; DEVICE 11, 0, 3; BEHAVIORAL 10, 1, 4;
+    DIETARY_SUPPLEMENT 6, 0, 1; DIAGNOSTIC_TEST 2, 1, 0;
+    COMBINATION_PRODUCT 2, 0, 0; others unchanged); estimated starts
+    included (DRUG 335, 43, 74; OTHER 55, 3, 16; BIOLOGICAL 21, 2, 6;
+    DEVICE 16, 1, 4; BEHAVIORAL 17, 1, 4; PROCEDURE 7, 0, 2; others
+    unchanged); WITHDRAWN and SUSPENDED counted as terminated (DRUG 49,
+    BIOLOGICAL 3); NOT_YET_RECRUITING and ENROLLING_BY_INVITATION counted
+    as recruiting (DRUG 77, DIETARY_SUPPLEMENT 2, DIAGNOSTIC_TEST 3,
+    COMBINATION_PRODUCT 1); intervention rows counted instead of trials
+    (DRUG 549, BIOLOGICAL 36, DEVICE 23, BEHAVIORAL 21 in the first
+    column).
+
+- id: t40
+  question: "For trials that started in 2023 and include at least one intervention of type DEVICE, list each lead sponsor class (as recorded) with the number of trials, how many have at least one site in the United States, and how many have since been terminated."
+  category: aggregation
+  gold_sql: |
+    WITH trials AS (
+      SELECT s.nct_id,
+             sp.agency_class AS lead_class,
+             s.overall_status = 'TERMINATED' AS is_terminated,
+             EXISTS (
+               SELECT 1 FROM ctgov.facilities AS f
+               WHERE f.nct_id = s.nct_id AND f.country = 'United States'
+             ) AS has_us_site
+      FROM ctgov.studies AS s
+      JOIN ctgov.sponsors AS sp
+        ON sp.nct_id = s.nct_id AND sp.lead_or_collaborator = 'lead'
+      WHERE s.study_type = 'INTERVENTIONAL'
+        AND s.start_date_type = 'ACTUAL'
+        AND s.start_date >= DATE '2023-01-01'
+        AND s.start_date < DATE '2024-01-01'
+        AND EXISTS (
+          SELECT 1 FROM ctgov.interventions AS i
+          WHERE i.nct_id = s.nct_id AND i.intervention_type = 'DEVICE'
+        )
+    )
+    SELECT lead_class AS lead_sponsor_class,
+           COUNT(*) AS device_trials,
+           COUNT(*) FILTER (WHERE has_us_site) AS with_us_site,
+           COUNT(*) FILTER (WHERE is_terminated) AS terminated
+    FROM trials
+    GROUP BY lead_class
+    ORDER BY COUNT(*) DESC, lead_class;
+  notes: >
+    Combines decided rules only; not about Alzheimer's. Trial means
+    study_type = 'INTERVENTIONAL'. Started in 2023 means start_date_type =
+    'ACTUAL' with start_date in 2023. Intervention type is taken as
+    recorded: a trial counts if any of its interventions has
+    intervention_type = 'DEVICE', whatever its other types. The class is
+    the agency_class of the lead_or_collaborator = 'lead' row, as recorded;
+    INDIV and UNKNOWN have no such trial, so they have no row. A US site is
+    a facilities row with country = 'United States'; counting US
+    territories as US changes nothing here. Terminated means the
+    study-level overall_status = 'TERMINATED' (q03); WITHDRAWN and
+    SUSPENDED are not terminated. Each trial is counted once. Expected
+    output columns, as the question states: the class, the number of
+    trials, the number with a US site and the number terminated, one row
+    per class. Expected result on the 2026-11-03 snapshot (6 rows): OTHER
+    2858, 773, 94; INDUSTRY 948, 414, 52; OTHER_GOV 96, 0, 0; FED 25, 25,
+    1; NETWORK 15, 4, 1; NIH 9, 9, 2. Likely wrong answers: estimated
+    starts included (OTHER 3300, 829, 94; INDUSTRY 1034, 428, 52;
+    OTHER_GOV 103, 0, 0; FED 28, 28, 1; NETWORK 17, 4, 1; NIH 9, 9, 2);
+    WITHDRAWN and SUSPENDED counted as terminated (OTHER 145; INDUSTRY 64;
+    FED 3; NIH 3; NETWORK 1; OTHER_GOV 0 in the last column); DEVICE rows
+    counted instead of trials (OTHER 4134; INDUSTRY 1243; OTHER_GOV 144;
+    FED 36; NETWORK 25; NIH 14 in the first column); US facility rows
+    counted (OTHER 1509; INDUSTRY 3089; FED 31; NETWORK 5; NIH 24 in the
+    second column); all study types (OTHER 3370; INDUSTRY 1258; OTHER_GOV
+    116; FED 25; NETWORK 19; NIH 10 in the first column).
