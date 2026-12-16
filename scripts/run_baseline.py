@@ -1,5 +1,6 @@
 """Run the raw-schema baseline: 3 generations per dev question."""
 
+import argparse
 import json
 import sys
 from datetime import date, datetime
@@ -15,19 +16,27 @@ from aact_sl.executor import run_sql
 from aact_sl.llm import generate_sql
 from aact_sl.questions import load_questions
 from aact_sl.schema import raw_schema_text
+from aact_sl.semantic_layer import semantic_layer_text
 
 RUNS_PER_QUESTION = 3
-CONDITION = "A_raw_schema"
+CONDITIONS = {
+    "A": ("A_raw_schema", raw_schema_text, "baseline"),
+    "B": ("B_semantic_layer", semantic_layer_text, "semantic"),
+}
 
 
 def main() -> None:
     questions = load_questions(str(ROOT / "questions" / "dev_questions.yaml"))
-    # The raw schema does not change between questions or runs.
-    context = raw_schema_text()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--condition", choices=sorted(CONDITIONS), default="A")
+    args = parser.parse_args()
+    condition_name, context_fn, file_prefix = CONDITIONS[args.condition]
+    # The context does not change between questions or runs.
+    context = context_fn()
     runs_dir = ROOT / "runs"
     runs_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    out_path = runs_dir / f"baseline_{stamp}.jsonl"
+    out_path = runs_dir / f"{file_prefix}_{stamp}.jsonl"
 
     question_rows: list[dict] = []
     total_input_tokens = 0
@@ -54,7 +63,7 @@ def main() -> None:
                 record = {
                     "question_id": question["id"],
                     "category": question["category"],
-                    "condition": CONDITION,
+                    "condition": condition_name,
                     "run_index": run_index,
                     "generated_sql": generated.sql,
                     "pred_rows": _json_rows(predicted.rows),
