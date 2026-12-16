@@ -1,0 +1,62 @@
+# Semantic layer for AACT (PostgreSQL schema ctgov) - Condition B context.
+# The table and column listing is added once the database is restored.
+
+general_rules:
+  - All tables are in schema ctgov; write them as ctgov.<table>.
+  - nct_id identifies a study and links every table to ctgov.studies.
+  - facilities, interventions, conditions, browse_conditions and sponsors have many rows per study. When counting studies across them, use COUNT(DISTINCT nct_id), not row counts.
+  - Match categorical values exactly as recorded; case matters (e.g. 'INTERVENTIONAL', 'DRUG', 'lead').
+  - Date ranges use half-open bounds, from the first day of the period (inclusive) to the first day after it (exclusive).
+
+definitions:
+  study:
+    meaning: Any registered study, of any study type.
+    sql: No study_type filter.
+
+  trial:
+    meaning: An interventional study, following ClinicalTrials.gov terminology.
+    sql: studies.study_type = 'INTERVENTIONAL'
+
+  started:
+    meaning: The study actually started within the period. Estimated start dates do not count.
+    sql: studies.start_date_type = 'ACTUAL' AND studies.start_date >= <period start> AND studies.start_date < <day after period end>
+
+  phase_2:
+    meaning: Phase 2, where a trial spanning two phases counts as the higher phase.
+    sql: studies.phase IN ('PHASE2', 'PHASE1/PHASE2')
+
+  phase_3:
+    meaning: Phase 3, where a trial spanning two phases counts as the higher phase.
+    sql: studies.phase IN ('PHASE3', 'PHASE2/PHASE3')
+
+  phase_as_number:
+    meaning: Report the phase as the integer 2 or 3 when asked for a number.
+    sql: CASE WHEN phase IN ('PHASE2','PHASE1/PHASE2') THEN 2 WHEN phase IN ('PHASE3','PHASE2/PHASE3') THEN 3 END
+
+  terminated:
+    meaning: Stopped early after enrollment began.
+    sql: studies.overall_status = 'TERMINATED'
+
+  currently_recruiting:
+    meaning: The study-level status is recruiting. Not-yet-recruiting, enrolling-by-invitation and active-not-recruiting are excluded.
+    sql: studies.overall_status = 'RECRUITING'
+
+  alzheimers_disease_study:
+    meaning: A study whose MeSH-mapped conditions include Alzheimer Disease, OR whose free-text condition names mention Alzheimer. MeSH variant terms (e.g. 'alzheimer disease 5') are excluded.
+    sql: nct_id IN (SELECT nct_id FROM ctgov.browse_conditions WHERE downcase_mesh_term = 'alzheimer disease' UNION SELECT nct_id FROM ctgov.conditions WHERE downcase_name LIKE '%alzheimer%')
+
+  us_site:
+    meaning: A facility located in the United States. US territories (e.g. Puerto Rico) are recorded as separate countries and are excluded.
+    sql: facilities.country = 'United States'
+
+  lead_sponsor:
+    meaning: The single lead sponsor of a study; every study has exactly one.
+    sql: sponsors.lead_or_collaborator = 'lead'
+
+  industry_lead_sponsor:
+    meaning: The lead sponsor's class is industry. "Any other class" means every other lead class.
+    sql: sponsors.lead_or_collaborator = 'lead' AND sponsors.agency_class = 'INDUSTRY' (other classes - agency_class IS DISTINCT FROM 'INDUSTRY')
+
+  intervention_type:
+    meaning: The intervention type as recorded, with no regrouping (BIOLOGICAL is not merged into DRUG). A trial counts once per type it has.
+    sql: interventions.intervention_type
