@@ -1,4 +1,9 @@
-"""Run the raw-schema baseline: 3 generations per dev question."""
+"""Run one condition (A raw schema or B semantic layer) on the dev or test split.
+
+Each question gets 3 generations. Every run is scored against the gold SQL
+and written as one JSON line to runs/<prefix>[_test]_<timestamp>.jsonl.
+This calls the Anthropic API: 3 calls per question.
+"""
 
 import argparse
 import json
@@ -11,18 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from aact_sl.conditions import CONDITIONS
 from aact_sl.evaluate import classify_run, majority_correct
 from aact_sl.executor import run_sql
 from aact_sl.llm import generate_sql
 from aact_sl.questions import load_questions
-from aact_sl.schema import raw_schema_text
-from aact_sl.semantic_layer import semantic_layer_text
 
 RUNS_PER_QUESTION = 3
-CONDITIONS = {
-    "A": ("A_raw_schema", raw_schema_text, "baseline"),
-    "B": ("B_semantic_layer", semantic_layer_text, "semantic"),
-}
 
 
 def main() -> None:
@@ -31,9 +31,10 @@ def main() -> None:
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
     args = parser.parse_args()
     questions = load_questions(str(ROOT / "questions" / f"{args.split}_questions.yaml"))
-    condition_name, context_fn, file_prefix = CONDITIONS[args.condition]
+    condition = CONDITIONS[args.condition]
+    condition_name, file_prefix = condition.name, condition.file_prefix
     # The context does not change between questions or runs.
-    context = context_fn()
+    context = condition.context()
     runs_dir = ROOT / "runs"
     runs_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")

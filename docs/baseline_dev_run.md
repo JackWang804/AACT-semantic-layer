@@ -1,5 +1,9 @@
 # Baseline Run: Scoring and Error Analysis
 
+> Historical note: this is the first Condition A run, made on 2026-11-18 when the dev set had
+> 5 questions. The final results are in [results_test.md](results_test.md) and
+> [results_dev.md](results_dev.md).
+
 Run log: `runs/baseline_20261118T150301.jsonl`
 Condition A (raw schema), 5 development questions, 3 runs per question. See the README for how the pipeline works.
 

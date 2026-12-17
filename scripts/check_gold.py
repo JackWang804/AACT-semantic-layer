@@ -1,5 +1,6 @@
-"""Run every gold SQL statement in the dev question set."""
+"""Run every gold SQL statement in the dev or test question set (read-only, no API)."""
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -13,7 +14,10 @@ from aact_sl.questions import load_questions
 
 
 def main() -> None:
-    questions = load_questions(str(ROOT / "questions" / "dev_questions.yaml"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--split", choices=["dev", "test"], default="dev")
+    args = parser.parse_args()
+    questions = load_questions(ROOT / "questions" / f"{args.split}_questions.yaml")
     for question in questions:
         result = run_sql(question["gold_sql"])
         # One line: id, ok, rows, elapsed_ms. Append the error when it failed.
